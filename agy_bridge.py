@@ -15,6 +15,7 @@ Features:
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import json
 import logging
@@ -272,14 +273,19 @@ def log_incoming_tool_results(messages: List[Dict[str, Any]]) -> None:
 HOST = "127.0.0.1"
 PORT = 8765
 
-MAX_AGY_PROMPT_CHARS = int(os.getenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "350000"))
-AGY_SYSTEM_BUDGET_CHARS = int(os.getenv("AGY_BRIDGE_SYSTEM_BUDGET_CHARS", "80000"))
+# 1M Token context scaling (~2.5M characters of headroom for Gemini 1.5/2.0/3.8)
+MAX_AGY_PROMPT_CHARS = int(os.getenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "2500000"))
+AGY_SYSTEM_BUDGET_CHARS = int(os.getenv("AGY_BRIDGE_SYSTEM_BUDGET_CHARS", "200000"))
 AGY_CURRENT_REQUEST_BUDGET_CHARS = int(
-    os.getenv("AGY_BRIDGE_CURRENT_REQUEST_BUDGET_CHARS", "40000")
+    os.getenv("AGY_BRIDGE_CURRENT_REQUEST_BUDGET_CHARS", "80000")
 )
 AGY_CURRENT_WORK_BUDGET_CHARS = int(
-    os.getenv("AGY_BRIDGE_CURRENT_WORK_BUDGET_CHARS", "180000")
+    os.getenv("AGY_BRIDGE_CURRENT_WORK_BUDGET_CHARS", "800000")
 )
+
+# Stale tool compaction: keep active turns full, compact older tool output blobs
+STALE_TOOL_CHAR_LIMIT = int(os.getenv("AGY_BRIDGE_STALE_TOOL_CHAR_LIMIT", "1500"))
+ACTIVE_TURNS_PRESERVED = int(os.getenv("AGY_BRIDGE_ACTIVE_TURNS_PRESERVED", "5"))
 
 BRIDGE_SCRATCH_DIR = os.path.join(tempfile.gettempdir(), "agy_bridge_work")
 os.makedirs(BRIDGE_SCRATCH_DIR, exist_ok=True)
@@ -1013,13 +1019,97 @@ def _render_agy_message(msg: Dict[str, Any]) -> str:
     return ""
 
 
+def _is_continuation_prompt(text: str) -> bool:
+    """Check if the user message is a brief continuation cue."""
+    if not text:
+        return False
+    cleaned = re.sub(r'[\s\.,\!\?\-—]+', ' ', text.strip().lower()).strip()
+    continuation_patterns = [
+        r'^(tiếp tục|tiep tuc|làm tiếp|lam tiep|tiếp|tiep|ok tiếp|ok tiep|đi tiếp|di tiep)$',
+        r'^(continue|proceed|go on|keep going|next|carry on|resume|keep moving)$',
+    ]
+    return any(re.match(p, cleaned) for p in continuation_patterns)
+
+
+def _compact_tool_text(text: str, max_chars: int = STALE_TOOL_CHAR_LIMIT) -> str:
+    """Compact verbose stale tool output text keeping head, tail, and exit status."""
+    if not text or len(text) <= max_chars:
+        return text
+
+    is_json = False
+    data = None
+    raw_output = text
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict) and "output" in data and isinstance(data["output"], str):
+            is_json = True
+            raw_output = data["output"]
+    except Exception:
+        pass
+
+    lines = raw_output.splitlines()
+    if len(lines) > 25:
+        head = "\n".join(lines[:12])
+        tail = "\n".join(lines[-8:])
+        omitted_lines = len(lines) - 20
+        omitted_chars = len(raw_output) - len(head) - len(tail)
+        compacted_body = (
+            f"{head}\n\n"
+            f"[... {omitted_lines} lines ({omitted_chars} chars) compacted for context efficiency ...]\n\n"
+            f"{tail}"
+        )
+    else:
+        half = max(50, (max_chars - 120) // 2)
+        compacted_body = (
+            f"{raw_output[:half]}\n\n"
+            f"[... content compacted for context efficiency ...]\n\n"
+            f"{raw_output[-half:]}"
+        )
+
+    if is_json and data is not None:
+        data["output"] = compacted_body
+        return json.dumps(data, ensure_ascii=False)
+    return compacted_body
+
+
+def _compact_stale_tool_messages(
+    messages: List[Dict[str, Any]],
+    active_turns_count: int = ACTIVE_TURNS_PRESERVED,
+    max_stale_chars: int = STALE_TOOL_CHAR_LIMIT,
+) -> List[Dict[str, Any]]:
+    """Return a copy of messages where older tool outputs outside the active turns window are compacted."""
+    if not messages:
+        return []
+
+    user_indices = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if len(user_indices) > active_turns_count:
+        active_cutoff = user_indices[-active_turns_count]
+    else:
+        active_cutoff = 0
+
+    compacted: List[Dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        if idx < active_cutoff and msg.get("role") == "tool":
+            content = msg.get("content")
+            if isinstance(content, str) and len(content) > max_stale_chars:
+                new_msg = dict(msg)
+                new_msg["content"] = _compact_tool_text(content, max_chars=max_stale_chars)
+                compacted.append(new_msg)
+                continue
+        compacted.append(msg)
+    return compacted
+
+
 def format_messages_for_agy(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Build a bounded AGY prompt with an explicit authoritative current task."""
+    """Build a bounded AGY prompt leveraging 1M context with stale compaction and tail anchor."""
     if not messages:
         return ""
+
+    # Apply Antigravity-style stale tool compaction: keep active turns full, compact old tool dumps
+    messages = _compact_stale_tool_messages(messages)
 
     tool_specs_str = format_tool_specs(tools) if tools else ""
     system_intro = (
@@ -1069,22 +1159,58 @@ def format_messages_for_agy(
         keep_both=True,
     )
 
+    # Detect continuation cues ("tiếp tục", "continue", etc.)
+    is_continuation = _is_continuation_prompt(current_request)
+    if is_continuation:
+        req_header_instruction = (
+            "The user explicitly requested to CONTINUE the ongoing task. Review the preceding conversation, "
+            "tool results, and unfinished goals, and proceed directly to the next logical step."
+        )
+        hist_header_title = "[Historical Conversation — ACTIVE CONTEXT]"
+        hist_header_instruction = (
+            "The user is continuing the work in this history. Resume and advance the active task."
+        )
+    else:
+        req_header_instruction = (
+            "Complete this request only. Do not resume an older task unless this request explicitly asks you to."
+        )
+        hist_header_title = "[Historical Conversation — REFERENCE ONLY]"
+        hist_header_instruction = (
+            "Use this only for facts needed by the current request. Never continue its old tasks."
+        )
+
+    # Tail Directive Anchor placed right before [Assistant Response]
+    tail_directives = [
+        "[CRITICAL DIRECTIVE]",
+        "You are operating solely as Hermes' inference engine.",
+        "DO NOT invoke Antigravity native tools (e.g. run_command, read_file, grep_search).",
+        "When an action or tool is needed, output ONLY:",
+        "<tool_call>",
+        "<name>tool_name</name>",
+        "<arguments>{...}</arguments>",
+        "</tool_call>",
+    ]
+    if is_continuation:
+        tail_directives.append(
+            "The user asked to CONTINUE. Pick up immediately from the latest unfinished task or tool result above."
+        )
+    tail_directives.append("If no tool is needed, output your final text response directly.")
+    tail_anchor = "\n".join(tail_directives)
+
     fixed_sections = [
         f"[System Instructions]\n{system_block}",
-        "[CURRENT USER REQUEST — AUTHORITATIVE]\n"
-        "Complete this request only. Do not resume an older task unless this request explicitly asks you to.\n\n"
-        f"{current_request}",
+        f"[CURRENT USER REQUEST — AUTHORITATIVE]\n{req_header_instruction}\n\n{current_request}",
     ]
     if current_work:
         fixed_sections.append(f"[CURRENT TURN WORK]\n{current_work}")
-    fixed_sections.append("[Assistant Response]:")
+    fixed_sections.append(f"{tail_anchor}\n\n[Assistant Response]:")
 
     fixed_prompt = "\n\n".join(fixed_sections)
     history_budget = max(
         0,
         MAX_AGY_PROMPT_CHARS
         - len(fixed_prompt)
-        - len("\n\n[Historical Conversation — REFERENCE ONLY]\n"),
+        - len(f"\n\n{hist_header_title}\n"),
     )
     historical = "\n\n".join(
         rendered for msg in historical_messages if (rendered := _render_agy_message(msg))
@@ -1094,8 +1220,8 @@ def format_messages_for_agy(
     parts = [fixed_sections[0]]
     if historical:
         parts.append(
-            "[Historical Conversation — REFERENCE ONLY]\n"
-            "Use this only for facts needed by the current request. Never continue its old tasks.\n\n"
+            f"{hist_header_title}\n"
+            f"{hist_header_instruction}\n\n"
             f"{historical}"
         )
     parts.extend(fixed_sections[1:])
@@ -1384,21 +1510,11 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                         return False
 
             def send_heartbeats():
-                tick = 0
                 while not stop_heartbeat.wait(2.0):
                     if client_disconnected.is_set():
                         break
+                    # Pure SSE comment keepalive: keeps the connection alive without polluting reasoning_content
                     safe_write(b": heartbeat\n\n")
-                    tick += 1
-                    status = "Antigravity is working…\n" if tick == 1 else ""
-                    chunk_hb = {
-                        "id": call_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": model,
-                        "choices": [{"index": 0, "delta": {"reasoning_content": status}, "finish_reason": None}]
-                    }
-                    safe_write(f"data: {json.dumps(chunk_hb, ensure_ascii=False)}\n\n".encode("utf-8"))
 
             chunk_role = {
                 "id": call_id,
@@ -1457,10 +1573,16 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                         "message": {"content": prompt},
                     }) + "\n"
 
+                    stderr_buffer: collections.deque[str] = collections.deque(maxlen=100)
+
                     def drain_proc_stderr():
                         if proc and proc.stderr:
-                            for _ in proc.stderr:
-                                pass
+                            for err_line in proc.stderr:
+                                err_s = err_line.strip()
+                                if err_s:
+                                    stderr_buffer.append(err_s)
+                                    if any(w in err_s.lower() for w in ("permission", "denied", "jetski", "fatal")):
+                                        logger.warning("AGY stderr warning: %s", err_s)
 
                     err_t = threading.Thread(target=drain_proc_stderr, daemon=True)
                     err_t.start()
@@ -1630,7 +1752,35 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                             safe_write(f"data: {json.dumps(chunk_tool, ensure_ascii=False)}\n\n".encode("utf-8"))
 
                     stop_heartbeat.set()
+                    proc.wait(timeout=10)
+                    elapsed = time.time() - start_time
+                    logger.info("agy stream finished in %.2fs (exit code %s)", elapsed, proc.returncode)
+
                     if not client_disconnected.is_set():
+                        # Diagnostic fallback if agy produced zero text deltas and zero tool calls
+                        if not has_emitted_delta and (not tc_filter or tc_filter.tool_calls_count == 0):
+                            err_snippet = " | ".join(list(stderr_buffer)[-5:]) if stderr_buffer else ""
+                            logger.warning(
+                                "AGY emitted 0 tokens/tool calls. Exit code: %s. Stderr: %s",
+                                proc.returncode,
+                                err_snippet,
+                            )
+                            fallback_msg = (
+                                "Không nhận được phản hồi từ Antigravity CLI (tiến trình kết thúc không trả về nội dung"
+                            )
+                            if "permission" in err_snippet.lower() or "denied" in err_snippet.lower():
+                                fallback_msg += " do lệnh bị từ chối quyền trong sandbox"
+                            fallback_msg += "). Vui lòng thử lại lượt này."
+
+                            chunk_fallback = {
+                                "id": call_id,
+                                "object": "chat.completion.chunk",
+                                "created": created_ts,
+                                "model": model,
+                                "choices": [{"index": 0, "delta": {"content": fallback_msg}, "finish_reason": None}],
+                            }
+                            safe_write(f"data: {json.dumps(chunk_fallback, ensure_ascii=False)}\n\n".encode("utf-8"))
+
                         finish_reason = "tool_calls" if (tc_filter and tc_filter.tool_calls_count > 0) else "stop"
                         chunk_finish = {
                             "id": call_id,
@@ -1648,10 +1798,6 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                         safe_write(f"data: {json.dumps(chunk_finish, ensure_ascii=False)}\n\n".encode("utf-8"))
                         safe_write(b"data: [DONE]\n\n")
                         self.close_connection = True
-
-                    proc.wait(timeout=10)
-                    elapsed = time.time() - start_time
-                    logger.info("agy stream finished in %.2fs (exit code %s)", elapsed, proc.returncode)
 
             except Exception as exc:
                 logger.error("Error during streaming execution: %s", exc, exc_info=True)
