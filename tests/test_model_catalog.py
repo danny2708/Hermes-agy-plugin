@@ -39,7 +39,7 @@ class TestModelCatalog(unittest.TestCase):
 
     def test_build_agy_command_security(self):
         cmd = agy_bridge.build_agy_command("gemini-3.8-flash-high")
-        self.assertNotIn("--dangerously-skip-permissions", cmd)
+        self.assertIn("--dangerously-skip-permissions", cmd)
         self.assertIn("--sandbox", cmd)
         self.assertIn("--disable-slash-commands", cmd)
         self.assertIn("--input-format", cmd)

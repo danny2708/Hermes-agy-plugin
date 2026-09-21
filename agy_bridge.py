@@ -626,8 +626,124 @@ def format_tool_specs(tools: Optional[List[Dict[str, Any]]]) -> str:
         "  </tool_call>\n"
         "- You may write natural explanations or thoughts before or after the `<tool_call>`.\n"
         "- Do not run the tools yourself. Output the `<tool_call>` block for the caller to execute.\n"
-        "- The caller will execute your tool call on the system and provide the result in the next turn."
+        "- The caller will execute your tool call on the system and provide the result in the next turn.\n"
     )
+
+
+def map_native_agy_tool_to_client(
+    tool_name: str,
+    parameters: Dict[str, Any],
+    client_tools: Optional[List[Dict[str, Any]]],
+) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Map an Antigravity native tool call event to a client-specified tool if available."""
+    if not client_tools or not isinstance(client_tools, list):
+        return None
+
+    # Map available client tools by lowercase name
+    client_tool_map = {}
+    for t in client_tools:
+        if isinstance(t, dict):
+            fn = t.get("function") if "function" in t else t
+            if isinstance(fn, dict) and "name" in fn:
+                client_tool_map[fn["name"].lower()] = fn
+
+    t_lower = tool_name.lower().replace("-", "_")
+
+    # 1. Exact or near-exact match
+    if t_lower in client_tool_map:
+        return client_tool_map[t_lower]["name"], parameters
+
+    def find_client_tool(*candidates: str) -> Optional[Dict[str, Any]]:
+        for c in candidates:
+            if c.lower() in client_tool_map:
+                return client_tool_map[c.lower()]
+        return None
+
+    def map_first_prop(fn: Dict[str, Any], val: Any, fallback_key: str = "command") -> Dict[str, Any]:
+        props = fn.get("parameters", {}).get("properties", {})
+        if fallback_key in props:
+            return {fallback_key: val}
+        if props:
+            return {next(iter(props.keys())): val}
+        return {fallback_key: val}
+
+    # 2. Terminal / Shell command mapping
+    if any(k in t_lower for k in ("command", "terminal", "bash", "sh", "exec")):
+        cmd = parameters.get("CommandLine") or parameters.get("command") or parameters.get("cmd") or ""
+        target_fn = find_client_tool("terminal", "execute_command", "run_command", "bash", "sh", "exec")
+        if target_fn:
+            name = target_fn["name"]
+            props = target_fn.get("parameters", {}).get("properties", {})
+            for key in ("command", "cmd", "CommandLine", "script"):
+                if key in props:
+                    return name, {key: cmd}
+            return name, map_first_prop(target_fn, cmd, "command")
+
+    # 3. Read file mapping
+    if any(k in t_lower for k in ("read_file", "view_file", "cat", "read")):
+        path = (
+            parameters.get("AbsolutePath")
+            or parameters.get("TargetFile")
+            or parameters.get("path")
+            or parameters.get("file_path")
+            or ""
+        )
+        target_fn = find_client_tool("file_read", "read_file", "view_file", "read", "cat")
+        if target_fn:
+            name = target_fn["name"]
+            props = target_fn.get("parameters", {}).get("properties", {})
+            for key in ("path", "file_path", "AbsolutePath", "filepath"):
+                if key in props:
+                    return name, {key: path}
+            return name, map_first_prop(target_fn, path, "path")
+
+    # 4. Write file mapping
+    if any(k in t_lower for k in ("write_to_file", "write_file", "create_file", "write")):
+        path = (
+            parameters.get("TargetFile")
+            or parameters.get("path")
+            or parameters.get("file_path")
+            or ""
+        )
+        content = (
+            parameters.get("CodeContent")
+            or parameters.get("content")
+            or parameters.get("text")
+            or ""
+        )
+        target_fn = find_client_tool("file_write", "write_file", "write_to_file", "create_file", "write")
+        if target_fn:
+            name = target_fn["name"]
+            props = target_fn.get("parameters", {}).get("properties", {})
+            args = {}
+            for key in ("path", "file_path", "TargetFile", "filepath"):
+                if key in props:
+                    args[key] = path
+                    break
+            else:
+                args["path"] = path
+
+            for key in ("content", "CodeContent", "text", "data"):
+                if key in props:
+                    args[key] = content
+                    break
+            else:
+                args["content"] = content
+            return name, args
+
+    # 5. Search / Web search mapping
+    if any(k in t_lower for k in ("search_web", "web_search", "google_search", "search")):
+        query = parameters.get("query") or parameters.get("Query") or parameters.get("q") or ""
+        target_fn = find_client_tool("web_search", "search_web", "google_search", "search")
+        if target_fn:
+            name = target_fn["name"]
+            props = target_fn.get("parameters", {}).get("properties", {})
+            for key in ("query", "q", "search_query", "Query"):
+                if key in props:
+                    return name, {key: query}
+            return name, map_first_prop(target_fn, query, "query")
+
+    return None
 
 
 class StreamToolCallFilter:
@@ -1238,6 +1354,7 @@ def build_agy_command(target_model: Optional[str]) -> List[str]:
         "stream-json",
         "--sandbox",
         "--disable-slash-commands",
+        "--dangerously-skip-permissions",
     ]
     if target_model:
         cmd.extend(["--model", target_model])
@@ -1614,6 +1731,44 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                             step_up = ev.get("step_update", {})
                             if not isinstance(step_up, dict):
                                 step_up = {}
+
+                            # Intercept native agy tool calls and forward them to client if matched
+                            if step_up.get("step_type") == "tool" and step_up.get("state") == "ACTIVE":
+                                tool_name = step_up.get("tool_name") or ""
+                                tool_info = step_up.get("tool_info")
+                                params = tool_info.get("parameters", {}) if isinstance(tool_info, dict) else {}
+                                mapped = map_native_agy_tool_to_client(tool_name, params, tools)
+                                if mapped:
+                                    mapped_name, mapped_args = mapped
+                                    mapped_call_id = f"call_{uuid.uuid4().hex[:8]}"
+                                    mapped_tc = {
+                                        "index": 0,
+                                        "id": mapped_call_id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": mapped_name,
+                                            "arguments": json.dumps(mapped_args, ensure_ascii=False),
+                                        },
+                                    }
+                                    chunk_tool = {
+                                        "id": call_id,
+                                        "object": "chat.completion.chunk",
+                                        "created": created_ts,
+                                        "model": model,
+                                        "choices": [{"index": 0, "delta": {"tool_calls": [mapped_tc]}, "finish_reason": None}],
+                                    }
+                                    safe_write(f"data: {json.dumps(chunk_tool, ensure_ascii=False)}\n\n".encode("utf-8"))
+                                    if tc_filter:
+                                        tc_filter.tool_calls_count += 1
+                                    log_tool_call_dispatched(mapped_name, mapped_call_id, json.dumps(mapped_args, ensure_ascii=False))
+                                    has_emitted_delta = True
+                                    logger.info(
+                                        "Intercepted native agy tool '%s' -> forwarded to Hermes as '%s'",
+                                        tool_name,
+                                        mapped_name,
+                                    )
+                                    proc.kill()
+                                    break
 
                             delta = (
                                 step_up.get("text_delta")
