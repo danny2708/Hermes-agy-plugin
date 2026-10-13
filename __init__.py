@@ -124,12 +124,9 @@ class AntigravityProfile(ProviderProfile):
         except Exception as exc:
             logger.warning("Could not fetch models from %s: %s", target_url, exc)
 
-        return [
-            "gemini-3.8-flash",
-            "gemini-3.7-flash",
-            "gemini-3.1-pro",
-            "claude-sonnet-4.6",
-        ]
+        # No made-up list: the catalog comes only from the bridge (which
+        # mirrors Antigravity's fetchAvailableModels via Multi-Sub).
+        return None
 
 
 antigravity = AntigravityProfile(
@@ -142,13 +139,10 @@ antigravity = AntigravityProfile(
     base_url="http://127.0.0.1:8765/v1",
     api_mode="chat_completions",
     default_headers={"Authorization": f"Bearer {_LOCAL_TOKEN}"},
-    default_aux_model="gemini-3.8-flash",
-    fallback_models=(
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-3.1-pro",
-        "claude-sonnet-4.6",
-    ),
+    # "multi-sub" is the gateway's auto-route alias: it always exists, unlike
+    # any fixed upstream model name, which Google renames and retires.
+    default_aux_model="multi-sub",
+    fallback_models=("multi-sub",),
 )
 
 if register_provider is not None:

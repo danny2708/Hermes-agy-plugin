@@ -553,17 +553,9 @@ def fetch_raw_agy_model_entries() -> List[Tuple[str, str]]:
                         elif isinstance(item, str) and item:
                             json_entries.append((item, item))
 
-                    default_models = [
-                        ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-                        ("gemini-3.7-flash", "Gemini 3.7 Flash"),
-                        ("gemini-3.1-pro", "Gemini 3.1 Pro"),
-                        ("claude-sonnet-4.6", "Claude Sonnet 4.6"),
-                        ("multi-sub", "Multi-Sub Gateway"),
-                    ]
-                    existing_slugs = {e[0] for e in json_entries}
-                    for d_slug, d_name in default_models:
-                        if d_slug not in existing_slugs:
-                            json_entries.append((d_slug, d_name))
+                    # The backend lists exactly what Antigravity serves now
+                    # (fetchAvailableModels); never pad it with fixed names,
+                    # which go stale and 404 once Google renames/retires them.
                     if json_entries:
                         return json_entries
         except Exception as exc:
@@ -694,18 +686,8 @@ def build_dynamic_model_index(
                 "display_name": base_name,
             })
 
-    if not catalog:
-        fallback_entries = [
-            ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
-            ("gemini-3.7-flash-high", "Gemini 3.7 Flash (High)"),
-            ("gemini-3.1-pro-high", "Gemini 3.1 Pro (High)"),
-            ("gemini-3.6-flash-high", "Gemini 3.6 Flash (High)"),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
-            ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
-            ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
-        ]
-        return build_dynamic_model_index(fallback_entries)
-
+    # No hardcoded fallback: an empty catalog is reported as empty rather than
+    # filled with model names that may no longer exist upstream.
     return catalog, slug_map, base_efforts, base_defaults
 
 
@@ -730,25 +712,20 @@ def get_models_catalog() -> Tuple[List[Dict[str, Any]], Dict[str, str], Dict[str
 
     now = time.time()
     with _models_lock:
-        if not _cached_catalog:
-            cat, smap, beff, bdef = build_dynamic_model_index([
-                "Gemini 3.8 Flash (High)",
-                "Gemini 3.7 Flash (High)",
-                "Gemini 3.1 Pro (High)",
-                "Gemini 3.6 Flash (High)",
-                "Claude Sonnet 4.6 (Thinking)",
-                "Claude Opus 4.6 (Thinking)",
-                "GPT-OSS 120B (Medium)",
-            ])
-            _cached_catalog = cat
-            _cached_slug_map = smap
-            _cached_base_efforts = beff
-            _cached_base_defaults = bdef
-
-        if now - _last_fetch_time >= _CACHE_TTL:
+        empty = not _cached_catalog
+        stale = now - _last_fetch_time >= _CACHE_TTL
+        if stale:
             _last_fetch_time = now
-            threading.Thread(target=refresh_dynamic_models, daemon=True).start()
 
+    if empty and stale:
+        # First use (or the last attempt found nothing): fetch the real list
+        # now instead of seeding a made-up one. Outside the lock, which
+        # refresh_dynamic_models takes itself.
+        refresh_dynamic_models()
+    elif stale:
+        threading.Thread(target=refresh_dynamic_models, daemon=True).start()
+
+    with _models_lock:
         return _cached_catalog, _cached_slug_map, _cached_base_efforts, _cached_base_defaults
 
 
