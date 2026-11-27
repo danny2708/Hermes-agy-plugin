@@ -13,9 +13,10 @@ import agy_bridge
 class TestModelCatalog(unittest.TestCase):
     def test_build_dynamic_model_index(self):
         sample_entries = [
-            ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
-            ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
-            ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
+            ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+            ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+            ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+            ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
             ("claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"),
             ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
         ]
@@ -23,7 +24,8 @@ class TestModelCatalog(unittest.TestCase):
         
         # Verify base model IDs
         cat_ids = [m["id"] for m in cat]
-        self.assertIn("gemini-3.8-flash", cat_ids)
+        self.assertIn("gemini-4-hydrogen", cat_ids)
+        self.assertNotIn("gemini-4-hydrogen-(xhigh)", cat_ids)
         self.assertIn("claude-sonnet-4.6", cat_ids)
         self.assertIn("gpt-oss-120b", cat_ids)
         
@@ -32,13 +34,14 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(slug_map["claude-sonnet-4.6"], "claude-sonnet-4-6")
         
         # Verify effort mappings
-        self.assertEqual(beff["gemini-3.8-flash"]["high"], "gemini-3.8-flash-high")
-        self.assertEqual(beff["gemini-3.8-flash"]["medium"], "gemini-3.8-flash-medium")
-        self.assertEqual(beff["gemini-3.8-flash"]["low"], "gemini-3.8-flash-low")
-        self.assertEqual(bdef["gemini-3.8-flash"], "gemini-3.8-flash-high")
+        self.assertEqual(beff["gemini-4-hydrogen"]["xhigh"], "gemini-4-hydrogen-xhigh")
+        self.assertEqual(beff["gemini-4-hydrogen"]["high"], "gemini-4-hydrogen-high")
+        self.assertEqual(beff["gemini-4-hydrogen"]["medium"], "gemini-4-hydrogen-medium")
+        self.assertEqual(beff["gemini-4-hydrogen"]["low"], "gemini-4-hydrogen-low")
+        self.assertEqual(bdef["gemini-4-hydrogen"], "gemini-4-hydrogen-high")
 
     def test_build_agy_command_security(self):
-        cmd = agy_bridge.build_agy_command("gemini-3.8-flash-high")
+        cmd = agy_bridge.build_agy_command("gemini-4-hydrogen-high")
         self.assertNotIn("--dangerously-skip-permissions", cmd)
         self.assertIn("--sandbox", cmd)
         self.assertIn("--disable-slash-commands", cmd)

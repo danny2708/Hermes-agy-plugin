@@ -63,7 +63,7 @@ class AntigravityProfile(ProviderProfile):
                 reasoning_config=reasoning_config, **context
             )
 
-        # Forward Hermes' Low/Medium/High selection to the bridge
+        # Forward Hermes' Low/Medium/High/XHigh selection to the bridge
         if isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is not False:
             requested = str(reasoning_config.get("effort") or "").strip().lower()
             effort_map = {
@@ -72,15 +72,15 @@ class AntigravityProfile(ProviderProfile):
                 "medium": "medium",
                 "med": "medium",
                 "high": "high",
-                "xhigh": "high",
-                "max": "high",
+                "xhigh": "xhigh",
+                "max": "xhigh",
             }
             if requested in effort_map:
                 top_level["reasoning_effort"] = effort_map[requested]
         return extra_body, top_level
 
     def supported_reasoning_efforts(self, model: str | None) -> Tuple[str, ...] | None:
-        return ("low", "medium", "high")
+        return ("low", "medium", "high", "xhigh")
 
     def fetch_models(
         self,

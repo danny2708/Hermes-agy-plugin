@@ -9,7 +9,7 @@ A native model-provider plugin (`kind: model-provider`) for **[Hermes Agent](htt
 ## Key Features
 
 - **Dynamic Model Discovery (via official `agy models` CLI):**
-  - Directly queries `agy models` to discover and register all active models (Gemini 3.8 Flash, Gemini 3.7 Flash, Gemini 3.1 Pro, Claude Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B, etc.).
+  - Directly queries `agy models` to discover and register all active models (Gemini 4 Hydrogen, Gemini 4 Argon, Claude Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B, etc.).
   - Includes a fallback catalog to guarantee uninterrupted service if the CLI query is delayed or offline.
 - **Real-Time Chain-of-Thought (CoT) Streaming & Thought Preservation:**
   - Streams `<think>...</think>` reasoning tokens directly into Hermes under `reasoning_content`.
@@ -108,7 +108,7 @@ hermes model
 
 Select `Google Antigravity` as the provider, or launch directly via command line:
 ```bash
-hermes --provider antigravity --model gemini-3.8-flash
+hermes --provider antigravity --model gemini-4-hydrogen
 ```
 
 Using the legacy alias:
@@ -121,7 +121,7 @@ hermes --provider agy --model claude-sonnet-4.6
 1. Launch **Hermes Desktop**.
 2. Navigate to **Settings** > **Model / Provider**.
 3. Select **Google Antigravity** from the provider dropdown.
-4. Choose any desired model (e.g., `Gemini 3.8 Flash (High)` or `Claude Sonnet 4.6 (Thinking)`).
+4. Choose any desired model (e.g., `Gemini 4 Hydrogen (High)` or `Claude Sonnet 4.6 (Thinking)`).
 
 ---
 
@@ -226,7 +226,7 @@ Hermes-agy-plugin/
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │             Google Antigravity CLI (agy)               │
-│         Gemini 3.8 / 3.7 / Claude Sonnet 4.6 / ...     │
+│      Gemini 4 Hydrogen / Argon / Claude Sonnet 4.6 / ...│
 └────────────────────────────────────────────────────────┘
 ```
 

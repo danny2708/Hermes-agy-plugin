@@ -87,7 +87,7 @@ if (Test-Path (Join-Path $targetPluginDir "__init__.py")) {
     Write-Host "`nTo use Antigravity models in Hermes:" -ForegroundColor Cyan
     Write-Host "  1. Start Hermes CLI or Hermes Desktop" -ForegroundColor White
     Write-Host "  2. Choose Provider: 'Google Antigravity' (or run: hermes model)" -ForegroundColor White
-    Write-Host "  3. Select any model (e.g. gemini-3.8-flash, claude-sonnet-4.6)" -ForegroundColor White
+    Write-Host "  3. Select any model (e.g. gemini-4-hydrogen, claude-sonnet-4.6)" -ForegroundColor White
     Write-Host "`nLogs will be saved to: $(Join-Path $hermesHome 'logs\agy_tools.log')" -ForegroundColor Gray
 } else {
     Write-Host " [ERROR] Failed to install plugin files." -ForegroundColor Red

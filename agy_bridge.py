@@ -5,7 +5,7 @@ enabling Hermes Agent to route model inference through local Google Antigravity.
 
 Features:
 - 100% Dynamic Model Discovery from `agy` CLI without hardcoding.
-- Auto-maps slugs (e.g. gemini-3.8-flash, gemini-3.1-pro, claude-sonnet-4.6) to exact CLI targets.
+- Auto-maps slugs (e.g. gemini-4-hydrogen, gemini-4-argon, claude-sonnet-4.6) to exact CLI targets.
 - Real-time Chain-of-Thought (CoT) extraction from `<think>` tags to `reasoning_content`.
 - Seamless OpenAI `<tool_call>` generation & parameter streaming.
 - Comprehensive logging of tool calls dispatched and tool execution results received.
@@ -274,7 +274,7 @@ def log_incoming_tool_results(messages: List[Dict[str, Any]]) -> None:
 HOST = "127.0.0.1"
 PORT = 8765
 
-# 1M Token context scaling (~2.5M characters of headroom for Gemini 1.5/2.0/3.8)
+# 1M Token context scaling (~2.5M characters of headroom for Gemini 1.5/2.0/4)
 MAX_AGY_PROMPT_CHARS = int(os.getenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "2500000"))
 AGY_SYSTEM_BUDGET_CHARS = int(os.getenv("AGY_BRIDGE_SYSTEM_BUDGET_CHARS", "200000"))
 AGY_CURRENT_REQUEST_BUDGET_CHARS = int(
@@ -651,7 +651,7 @@ def build_dynamic_model_index(
         if not display_str:
             continue
 
-        match = re.match(r"^(.*?)\s*\((High|Thinking|Medium|Low)\)$", display_str, re.IGNORECASE)
+        match = re.match(r"^(.*?)\s*\((XHigh|High|Thinking|Medium|Low)\)$", display_str, re.IGNORECASE)
         if match:
             base_name = match.group(1).strip()
             variant = match.group(2).lower()
@@ -742,7 +742,9 @@ def resolve_model_arg(model_name: Optional[str], effort: Optional[str] = None) -
         norm_effort = "medium"
         if eff in ("low", "minimal", "lo"):
             norm_effort = "low"
-        elif eff in ("high", "xhigh", "max", "ultra", "hi", "thinking"):
+        elif eff in ("xhigh", "max", "ultra"):
+            norm_effort = "xhigh"
+        elif eff in ("high", "hi", "thinking"):
             norm_effort = "high"
         elif eff in ("medium", "med", "normal"):
             norm_effort = "medium"
@@ -750,6 +752,8 @@ def resolve_model_arg(model_name: Optional[str], effort: Optional[str] = None) -
         efforts_dict = base_efforts[clean]
         if norm_effort in efforts_dict:
             return efforts_dict[norm_effort]
+        if norm_effort == "xhigh" and "high" in efforts_dict:
+            return efforts_dict["high"]
         if "thinking" in efforts_dict:
             return efforts_dict["thinking"]
         if norm_effort == "medium" and "high" in efforts_dict:
@@ -1636,7 +1640,7 @@ def call_http_sync(
 
     ensure_backend_gateway_running()
     _, backend_key = load_bridge_backend_config()
-    target_model = resolve_model_arg(model, effort=effort) or "gemini-3.8-flash"
+    target_model = resolve_model_arg(model, effort=effort) or "gemini-4-hydrogen-low"
 
     logger.info(
         "Executing HTTP gateway (sync): url='%s', model='%s' (effort='%s', prompt len: %d chars)",
@@ -1806,7 +1810,7 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
 
         messages = req.get("messages", [])
         tools = req.get("tools")
-        model = req.get("model", "gemini-3.8-flash")
+        model = req.get("model", "gemini-4-hydrogen-low")
         stream = bool(req.get("stream", False))
 
         # Scan and log any incoming tool execution results from Hermes
@@ -1907,7 +1911,7 @@ class OpenAIBaseHandler(BaseHTTPRequestHandler):
                 tc_filter = StreamToolCallFilter(allow_tool_calls=bool(tools))
 
                 http_req_data = {
-                    "model": target_model or "gemini-3.8-flash",
+                    "model": target_model or "gemini-4-hydrogen-low",
                     "stream": True,
                     "messages": [
                         {"role": "user", "content": prompt}
